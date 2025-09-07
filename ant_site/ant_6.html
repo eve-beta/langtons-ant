@@ -1,0 +1,419 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=1200, initial-scale=0.3">
+  <title>六角モード</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.0/p5.min.js"></script>
+  <style>
+    #instructions {
+      position: absolute;
+      top: 20px;
+      right: 0;
+      width: 30%;
+      height: 80%;
+      background: rgba(240,240,240,0.5);
+      border-left: 2px solid #666;
+      padding: 10px;
+      display: none;
+      overflow-y: auto;
+    }
+  </style>
+</head>
+<body>
+<div id="instructions">
+  <h3>操作方法</h3>
+  <li>左クリック：マスを黒く塗る / アリを長押しで移動モード、再びクリックで配置</li>
+  <li>右クリック：マスを白く塗る</li>
+  <li>ホイール：拡大 / 縮小</li>
+  <li>ホイールクリック＆ドラッグ：画面を移動</li>
+  <li><button class="ui-btn">スタート</button>：アリの動きを開始 / 停止</li>
+  <li><button class="ui-btn">リセット</button>：アリの動きをリセット</li>
+  <li><button class="ui-btn">一歩ずつ</button>：押すたびに一歩進む（ルール確認に便利）</li>
+  <li><button class="ui-btn">方向転換</button>：アリの向きを60度右に回転</li>
+  <li><button class="ui-btn">全消去</button>：盤面をすべて白に戻す</li>
+  <li><button class="ui-btn">アリ2追加</button>：青いアリを追加 / 退場</li>
+  <li><button class="ui-btn">アリ3追加</button>：緑のアリを追加 / 退場</li>
+  <li>スライダー：アリの動くスピードを調整</li>
+  <li><button class="ui-btn">画面保存</button>：スクリーンショットされる</li>
+  <br>
+  <h3>動作例</h3>
+  <li></li>
+</div>
+
+<script>
+
+let cellSize = 10;
+
+let initialPositions = [
+  {x:0, y:0},
+  {x:-10, y:0},
+  {x:10, y:0}
+];
+
+let ant1 = {x:initialPositions[0].x, y:initialPositions[0].y, dir:2, color:"red"};
+let ant2 = null;
+let ant3 = null;
+let ants = [ant1];
+
+let black = new Set();
+let initialBlack = new Set();
+let running = false;
+let stepCount = 0;
+
+let offsetX = 0, offsetY = 0, scaleFactor = 1;
+let dragging = false, dragStartX, dragStartY;
+let stepsPerFrame = 1;
+
+let startBtn, toggleAnt2Btn, toggleAnt3Btn, instructionBtn, screenshotBtn;
+let uiElements = [];
+
+let heldAnt = null;
+let holdStartTime = null;
+const HOLD_MS = 300;
+
+let instructionsVisible = false;
+
+const dirVecs = [
+  {q: 1, r: 0},
+  {q: 1, r:-1},
+  {q: 0, r:-1},
+  {q:-1, r: 0},
+  {q:-1, r: 1},
+  {q: 0, r: 1}
+];
+
+let dirAngles = [];
+const SQRT3 = Math.sqrt(3);
+
+function setup() {
+  let canvas = createCanvas(windowWidth - 10, windowHeight - 80);
+  frameRate(30);
+
+  startBtn = createButton("スタート");
+  startBtn.mousePressed(toggleRunning);
+  uiElements.push(startBtn);
+  startBtn.position(300, height + 20);
+
+  const btns = [
+    {label:"リセット", func:resetSim, x:380},
+    {label:"一歩ずつ", func:stepAllAntsOnce, x:460},
+    {label:"方向転換", func:rotateAllAnts, x:540},
+    {label:"全消去", func:clearCells, x:880}
+  ];
+
+  for (let b of btns) {
+    let btn = createButton(b.label);
+    btn.mousePressed(b.func);
+    btn.position(b.x, height + 20);
+    uiElements.push(btn);
+  }
+
+  toggleAnt2Btn = createButton("アリ2追加");
+  toggleAnt2Btn.mousePressed(toggleSecondAnt);
+  toggleAnt2Btn.position(960, height + 20);
+  uiElements.push(toggleAnt2Btn);
+
+  toggleAnt3Btn = createButton("アリ3追加");
+  toggleAnt3Btn.mousePressed(toggleThirdAnt);
+  toggleAnt3Btn.position(1060, height + 20);
+  uiElements.push(toggleAnt3Btn);
+
+  createSpan("スピード：").position(620, height + 20);
+  let speedSlider = createSlider(1, 300, 1, 10);
+  speedSlider.style("width", "150px");
+  speedSlider.input(() => stepsPerFrame = speedSlider.value());
+  uiElements.push(speedSlider);
+  speedSlider.position(700, height + 24);
+
+  instructionBtn = createButton("操作方法表示");
+  instructionBtn.mousePressed(toggleInstructions);
+  instructionBtn.position(1180, height + 20);
+  uiElements.push(instructionBtn);
+
+  screenshotBtn = createButton("画面保存");
+  screenshotBtn.mousePressed(saveScreenshot);
+  screenshotBtn.position(100, height + 20);
+  uiElements.push(screenshotBtn);
+
+  canvas.elt.oncontextmenu = () => false;
+
+  dirAngles = dirVecs.map(d => {
+    let p = axialToPixel(d.q, d.r);
+    return Math.atan2(p.y, p.x);
+  });
+}
+
+function draw() {
+  background(255);
+  translate(width/2 + offsetX - cellSize/2, height/2 + offsetY - cellSize/2);
+  scale(scaleFactor);
+
+  if (!heldAnt && holdStartTime && mouseIsPressed && mouseButton === LEFT) {
+    if (millis() - holdStartTime >= HOLD_MS) {
+      let pos = screenToGrid(mouseX, mouseY);
+      for (let a of ants) {
+        if (a.x === pos.x && a.y === pos.y) {
+          heldAnt = a;
+          break;
+        }
+      }
+      holdStartTime = null;
+    }
+  }
+
+  if (running && !heldAnt) {
+    for (let i=0; i<stepsPerFrame; i++) stepAllAntsOnce();
+  }
+
+  drawCells();
+  for (let a of ants) drawAnt(a);
+
+  resetMatrix();
+  fill(0);
+  textSize(20);
+  text("歩数：" + stepCount, 20, 30);
+}
+
+function drawCells() {
+  fill(0);
+  noStroke();
+  for (let c of black) {
+    let [q, r] = c.split(",").map(Number);
+    let p = axialToPixel(q, r);
+    drawHex(p.x, p.y, cellSize);
+  }
+}
+
+function drawHex(cx, cy, size) {
+  beginShape();
+  for (let i=0; i<6; i++) {
+    let ang = (Math.PI / 180) * (60 * i);
+    vertex(cx + size * Math.cos(ang), cy + size * Math.sin(ang));
+  }
+  endShape(CLOSE);
+}
+
+function drawAnt(a) {
+  if (heldAnt === a && floor(frameCount / 15) % 2 !== 0) return;
+  fill(a.color);
+  let px, py;
+  if (heldAnt === a) {
+    let pos = screenToGrid(mouseX, mouseY);
+    let p = axialToPixel(pos.x, pos.y);
+    px = p.x; py = p.y;
+  } else {
+    let p = axialToPixel(a.x, a.y);
+    px = p.x; py = p.y;
+  }
+  let s = cellSize * 1.0;
+  push();
+  translate(px, py);
+  let angle = dirAngles[a.dir];
+  rotate(angle + HALF_PI);
+  triangle(-s/2, s/2, s/2, s/2, 0, -s/2);
+  pop();
+}
+
+function stepAntOnce(a) {
+  let key = a.x + "," + a.y;
+  if (black.has(key)) {
+    black.delete(key);
+    a.dir = (a.dir + 1) % 6;
+  } else {
+    black.add(key);
+    a.dir = (a.dir + 5) % 6;
+  }
+
+  let dv = dirVecs[a.dir];
+  a.x += dv.q;
+  a.y += dv.r;
+}
+
+function stepAllAntsOnce() {
+  for (let a of ants) stepAntOnce(a);
+  stepCount++;
+}
+
+function rotateAllAnts() {
+  for (let a of ants) a.dir = (a.dir + 5) % 6;
+}
+
+function toggleSecondAnt() {
+  if (!ant2) {
+    ant2 = {x:initialPositions[1].x, y:initialPositions[1].y, dir:2, color:"blue"};
+    ants.push(ant2);
+    toggleAnt2Btn.html("アリ2退場");
+  } else {
+    if (heldAnt === ant2) heldAnt = null;
+    ants = ants.filter(a => a !== ant2);
+    ant2 = null;
+    toggleAnt2Btn.html("アリ2追加");
+  }
+}
+
+function toggleThirdAnt() {
+  if (!ant3) {
+    ant3 = {x:initialPositions[2].x, y:initialPositions[2].y, dir:2, color:"green"};
+    ants.push(ant3);
+    toggleAnt3Btn.html("アリ3退場");
+  } else {
+    if (heldAnt === ant3) heldAnt = null;
+    ants = ants.filter(a => a !== ant3);
+    ant3 = null;
+    toggleAnt3Btn.html("アリ3追加");
+  }
+}
+
+function mousePressed() {
+  if (mouseX < 0 || mouseX > width || mouseY < 0 || mouseY > height) return;
+  if (isOverUI(winMouseX, winMouseY)) return;
+
+  if (mouseButton === CENTER) {
+    dragging = true;
+    dragStartX = mouseX - offsetX;
+    dragStartY = mouseY - offsetY;
+
+  } else if (mouseButton === LEFT) {
+    if (heldAnt) {
+      let pos = screenToGrid(mouseX, mouseY);
+      heldAnt.x = pos.x;
+      heldAnt.y = pos.y;
+      heldAnt = null;
+    } else {
+      let pos = screenToGrid(mouseX, mouseY);
+
+      let onAnt = ants.some(a => a.x === pos.x && a.y === pos.y);
+
+      if (onAnt) {
+        holdStartTime = millis();
+      } else {
+        paintCell(pos, LEFT);
+      }
+    }
+
+  } else if (mouseButton === RIGHT) {
+    paintCell(screenToGrid(mouseX, mouseY), RIGHT);
+  }
+}
+
+function mouseReleased() { dragging = false; holdStartTime = null; }
+
+function mouseDragged() {
+  if (isOverUI(winMouseX, winMouseY)) return;
+  if (dragging) { offsetX = mouseX - dragStartX; offsetY = mouseY - dragStartY; }
+  else if (!heldAnt) {
+    let pos = screenToGrid(mouseX, mouseY);
+    if (mouseButton === LEFT) paintCell(pos, LEFT);
+    if (mouseButton === RIGHT) paintCell(pos, RIGHT);
+  }
+}
+
+function paintCell(pos, button) {
+  if (!pos) return;
+
+  let p = axialToPixel(pos.x, pos.y);
+  let px = p.x * scaleFactor + width/2 + offsetX - cellSize/2;
+  let py = p.y * scaleFactor + height/2 + offsetY - cellSize/2;
+  if (px < 0 || px >= width || py < 0 || py >= height) return;
+
+  let key = pos.x + "," + pos.y;
+  if (button === LEFT) { black.add(key); initialBlack.add(key); }
+  else if (button === RIGHT) { black.delete(key); initialBlack.delete(key); }
+}
+
+function mouseWheel(event) {
+  let zoom = event.delta > 0 ? 0.9 : 1.1;
+  let mx = mouseX - width/2 - offsetX;
+  let my = mouseY - height/2 - offsetY;
+  offsetX -= mx * (zoom - 1);
+  offsetY -= my * (zoom - 1);
+  scaleFactor *= zoom;
+}
+
+function toggleRunning() {
+  running = !running;
+  startBtn.html(running ? "ストップ" : "スタート");
+}
+
+function resetSim() {
+  black = new Set(initialBlack);
+  stepCount = 0;
+  offsetX = 0;
+  offsetY = 0;
+  scaleFactor = 1;
+  heldAnt = null;
+  holdStartTime = null;
+
+  ant1.x = initialPositions[0].x; ant1.y = initialPositions[0].y; ant1.dir = 2;
+  if (ant2) { ant2.x = initialPositions[1].x; ant2.y = initialPositions[1].y; ant2.dir = 2; }
+  if (ant3) { ant3.x = initialPositions[2].x; ant3.y = initialPositions[2].y; ant3.dir = 2; }
+}
+
+function clearCells() { black.clear(); initialBlack.clear(); }
+
+function axialToPixel(q, r) {
+  let x = cellSize * 1.5 * q;
+  let y = cellSize * SQRT3 * (r + q/2);
+  return {x: x, y: y};
+}
+
+function pixelToAxial(px, py) {
+  let qf = (2/3 * px) / cellSize;
+  let rf = (-1/3 * px + (SQRT3/3) * py) / cellSize;
+  return roundAxial(qf, rf);
+}
+
+function roundAxial(qf, rf) {
+  let x = qf;
+  let z = rf;
+  let y = -x - z;
+
+  let rx = Math.round(x);
+  let ry = Math.round(y);
+  let rz = Math.round(z);
+
+  let xDiff = Math.abs(rx - x);
+  let yDiff = Math.abs(ry - y);
+  let zDiff = Math.abs(rz - z);
+
+  if (xDiff > yDiff && xDiff > zDiff) {
+    rx = -ry - rz;
+  } else if (yDiff > zDiff) {
+    ry = -rx - rz;
+  } else {
+    rz = -rx - ry;
+  }
+
+  return {x: rx, y: rz};
+}
+
+function screenToGrid(mx, my) {
+  let wx = (mx - width/2 - offsetX + cellSize/2) / scaleFactor;
+  let wy = (my - height/2 - offsetY + cellSize/2) / scaleFactor;
+  return pixelToAxial(wx, wy);
+}
+
+function isOverUI(mx, my) {
+  for (let el of uiElements) {
+    let b = el.elt.getBoundingClientRect();
+    if (mx >= b.left && mx <= b.right && my >= b.top && my <= b.bottom) return true;
+  }
+  return false;
+}
+
+function windowResized() { resizeCanvas(windowWidth - 10, windowHeight - 80); }
+
+function toggleInstructions() {
+  let panel = document.getElementById("instructions");
+  instructionsVisible = !instructionsVisible;
+  panel.style.display = instructionsVisible ? "block" : "none";
+  instructionBtn.html(instructionsVisible ? "操作方法非表示" : "操作方法表示");
+}
+
+function saveScreenshot() {
+  saveCanvas('ant_hexagon', 'png');
+}
+</script>
+</body>
+</html>

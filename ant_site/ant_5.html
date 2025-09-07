@@ -1,0 +1,538 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=1200, initial-scale=0.3">
+  <title>状態モード</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.0/p5.min.js"></script>
+  <style>
+    #instructions {
+      position: absolute;
+      top: 20px;
+      right: 0;
+      width: 30%;
+      height: 80%;
+      background: rgba(240,240,240,0.5);
+      border-left: 2px solid #666;
+      padding: 10px;
+      display: none;
+      overflow-y: auto;
+    }
+    #ruleEditor {
+      position: absolute;
+      background: transparent;
+      border: none;
+      padding: 0;
+      font-size: 14px;
+      z-index: 10; 
+    }
+    #ruleEditor table {
+      border-collapse: collapse;
+    }
+    #ruleEditor th, #ruleEditor td {
+      border: 1px solid #666;
+      padding: 4px 8px;
+      text-align: center;
+      cursor: pointer;
+      background: rgba(255,255,255,0.9);
+    }
+    #ruleEditor th {
+      background: #eee;
+      cursor: default;
+    }
+  </style>
+</head>
+<body>
+<div id="instructions">
+  <h3>操作方法</h3>
+  <li>左クリック：マスを黒に塗る / アリを長押しで移動モード、再びクリックで配置</li>
+  <li>右クリック：マスを白に塗る</li>
+  <li>ホイール：拡大 / 縮小</li>
+  <li>ホイールクリック＆ドラッグ：画面を移動</li>
+  <li><button class="ui-btn">スタート</button>：アリの動きを開始 / 停止</li>
+  <li><button class="ui-btn">リセット</button>：アリの位置・状態をリセット</li>
+  <li><button class="ui-btn">一歩ずつ</button>：押すたびに一歩進む</li>
+  <li><button class="ui-btn">方向転換</button>：アリの向きを90度右に回転</li>
+  <li><button class="ui-btn">全消去</button>：盤面をすべて白に戻す</li>
+  <li>スライダー：アリの動くスピードを調整</li>
+  <li>[状態数:]：状態の数を入力/変更</li>
+  <li>[反転]：クリックで反転の有り/無しを変更</li>
+  <li>[方向]：クリックでアリが進む方向（前、後、左、右）を変更</li>
+  <li>[次状態]：クリックで次にどの状態になるかを変更</li>
+  <li><button class="ui-btn">画面保存</button>：スクリーンショットされる</li>
+  <br>
+  <h3>動作例</h3>
+  <li>状態数2、有右0、有左1、有左0、有右1 に設定</li>
+  <li>状態数3、有左1、無右0、有後退1、無後退2、なんでも可、有後退0 に設定</li>
+</div>
+
+<div id="ruleEditor">
+  <table id="ruleTableUI">
+    <thead>
+      <tr>
+        <th>状態</th>
+        <th>色</th>
+        <th>反転</th>
+        <th>方向</th>
+        <th>次状態</th>
+      </tr>
+    </thead>
+    <tbody></tbody>
+  </table>
+</div>
+
+<script>
+let cellSize = 10;
+
+let initialPositions = [{x:0, y:0}];
+let ant1 = {x:initialPositions[0].x, y:initialPositions[0].y, dir:0, color:"red", state:0};
+let ants = [ant1];
+
+let grid = new Map();
+let initialGrid = new Map();
+
+let running = false;
+let stepCount = 0;
+
+let offsetX = 0, offsetY = 0, scaleFactor = 1;
+let dragging = false, dragStartX, dragStartY;
+let stepsPerFrame = 1;
+
+let startBtn, instructionBtn;
+let uiElements = [];
+
+let heldAnt = null;
+let holdStartTime = null;
+const HOLD_MS = 300;
+
+let instructionsVisible = false;
+
+const palette = ["#FFFFFF","#000000"];
+
+let nStates = 2; 
+let nInput;
+
+let ruleTable = [
+  [
+    { newColor:0, turn:1, nextState:1 }, 
+    { newColor:0, turn:2, nextState:1 }
+  ],
+  [
+    { newColor:1, turn:8, nextState:0 },
+    { newColor:0, turn:1, nextState:1 }
+  ]
+];
+
+let canvasElt = null; // DOM canvas element reference
+
+function setup() {
+  let canvas = createCanvas(windowWidth - 10, windowHeight - 80);
+  canvasElt = canvas.elt;
+  frameRate(30);
+
+  startBtn = createButton("スタート");
+  startBtn.mousePressed(toggleRunning);
+  uiElements.push(startBtn);
+  startBtn.position(300, height + 20);
+
+  const btns = [
+    {label:"リセット", func:resetSim, x:380},
+    {label:"一歩ずつ", func:stepAllAntsOnce, x:460},
+    {label:"方向転換", func:rotateAllAnts, x:540},
+    {label:"全消去", func:clearCells, x:880}
+  ];
+  for (let b of btns) {
+    let btn = createButton(b.label);
+    btn.mousePressed(b.func);
+    btn.position(b.x, height + 20);
+    uiElements.push(btn);
+  }
+
+  createSpan("状態数：").position(960, height + 20);
+  nInput = createInput(nStates.toString(), "number");
+  nInput.position(1020, height + 23);
+  nInput.size(30);
+  nInput.input(() => {
+    let val = parseInt(nInput.value());
+    if(val >= 1 && val <= 4){
+      nStates = val;
+      adjustRuleTable();
+      buildRuleEditor();
+    } else {
+      nInput.value(nStates);
+    }
+  });
+  uiElements.push(nInput);
+
+  createSpan("スピード：").position(620, height + 20);
+  let speedSlider = createSlider(1, 600, 1, 10);
+  speedSlider.style("width", "150px");
+  speedSlider.input(() => stepsPerFrame = speedSlider.value());
+  uiElements.push(speedSlider);
+  speedSlider.position(700, height + 24);
+
+  instructionBtn = createButton("操作方法表示");
+  instructionBtn.mousePressed(toggleInstructions);
+  instructionBtn.position(1320, height + 20);
+  uiElements.push(instructionBtn);
+
+  canvas.elt.oncontextmenu = (e) => { e.preventDefault(); };
+
+  grid = new Map(initialGrid);
+
+  buildRuleEditor();
+  positionRuleEditor();
+  shieldEditorFromCanvas();
+  window.addEventListener('resize', positionRuleEditor);
+
+  screenshotBtn = createButton("画面保存");
+  screenshotBtn.mousePressed(saveScreenshot);
+  screenshotBtn.position(120, height + 20);
+  uiElements.push(screenshotBtn);
+
+  canvas.elt.oncontextmenu = () => false;
+}
+
+function draw() {
+  background(255);
+  translate(width/2 + offsetX - cellSize/2, height/2 + offsetY - cellSize/2);
+  scale(scaleFactor);
+
+  if (!heldAnt && holdStartTime && mouseIsPressed && mouseButton === LEFT) {
+    if (millis() - holdStartTime >= HOLD_MS) {
+      let pos = screenToGrid(mouseX, mouseY);
+      for (let a of ants) {
+        if (a.x === pos.x && a.y === pos.y) {
+          heldAnt = a;
+          break;
+        }
+      }
+      holdStartTime = null;
+    }
+  }
+
+  if (running && !heldAnt) {
+    for (let i=0; i<stepsPerFrame; i++) stepAllAntsOnce();
+  }
+
+  drawCells();
+  for (let a of ants) drawAnt(a);
+
+  resetMatrix();
+  fill(0);
+  textSize(20);
+  text("歩数：" + stepCount, 20, 30);
+  text("状態：" + ants[0].state, 20, 65);
+}
+
+function adjustRuleTable(){
+  while(ruleTable.length < nStates){
+    ruleTable.push([
+      { newColor:0, turn:1, nextState:(ruleTable.length+1)%nStates },
+      { newColor:1, turn:2, nextState:(ruleTable.length+1)%nStates }
+    ]);
+  }
+  while(ruleTable.length > nStates){
+    ruleTable.pop();
+  }
+}
+
+function drawCells() {
+  noStroke();
+  for (let [key, colorIdx] of grid) {
+    let [x,y] = key.split(",").map(Number);
+    fill(palette[colorIdx]);
+    rect(x*cellSize, y*cellSize, cellSize, cellSize);
+  }
+}
+
+function drawAnt(a) {
+  if (heldAnt === a && floor(frameCount / 15) % 2 !== 0) return;
+  fill(a.color);
+  let px, py;
+  if (heldAnt === a) {
+    let pos = screenToGrid(mouseX, mouseY);
+    px = pos.x * cellSize + cellSize/2;
+    py = pos.y * cellSize + cellSize/2;
+  } else {
+    px = a.x * cellSize + cellSize/2;
+    py = a.y * cellSize + cellSize/2;
+  }
+  let s = cellSize*0.8;
+  push();
+  translate(px, py);
+  rotate(HALF_PI * a.dir);
+  triangle(-s/2, s/2, s/2, s/2, 0, -s/2);
+  pop();
+}
+
+function stepAntOnce(a) {
+  let key = a.x + "," + a.y;
+  let color = grid.has(key) ? grid.get(key) : 0;
+  let state = (typeof a.state === "number") ? a.state : 0;
+
+  if (state < 0 || state >= ruleTable.length) state = 0;
+  if (color < 0) color = 0;
+  if (color >= ruleTable[state].length) color = 0;
+
+  const rule = ruleTable[state][color];
+  grid.set(key, rule.newColor);
+
+  let delta = 0;
+  if (rule.turn === 1) delta = 0;      
+  else if (rule.turn === 2) delta = 1;  
+  else if (rule.turn === 4) delta = 2;  
+  else if (rule.turn === 8) delta = 3;  
+  else {
+    if (rule.turn & 2) delta = 1;
+    else if (rule.turn & 8) delta = 3;
+    else if (rule.turn & 4) delta = 2;
+    else delta = 0;
+  }
+  a.dir = (a.dir + delta) % 4;
+  a.state = rule.nextState;
+
+  if (a.dir === 0) a.y -= 1;
+  else if (a.dir === 1) a.x += 1;
+  else if (a.dir === 2) a.y += 1;
+  else if (a.dir === 3) a.x -= 1;
+}
+
+function stepAllAntsOnce() {
+  for (let a of ants) stepAntOnce(a);
+  stepCount++;
+}
+
+function rotateAllAnts() {
+  for (let a of ants) a.dir = (a.dir + 1) % 4;
+}
+
+function mousePressed() {
+  if (mouseX < 0 || mouseX > width || mouseY < 0 || mouseY > height) return;
+  if (isOverUI(winMouseX, winMouseY)) return;
+
+  if (mouseButton === CENTER) {
+    dragging = true;
+    dragStartX = mouseX - offsetX;
+    dragStartY = mouseY - offsetY;
+  } else if (mouseButton === LEFT) {
+    if (heldAnt) {
+      let pos = screenToGrid(mouseX, mouseY);
+      heldAnt.x = pos.x;
+      heldAnt.y = pos.y;
+      heldAnt = null;
+    } else {
+      let pos = screenToGrid(mouseX, mouseY);
+      let onAnt = ants.some(a => a.x === pos.x && a.y === pos.y);
+      if (onAnt) holdStartTime = millis();
+      else paintCell(pos, LEFT);
+    }
+  } else if (mouseButton === RIGHT) {
+    paintCell(screenToGrid(mouseX, mouseY), RIGHT);
+  }
+}
+
+function mouseReleased() { dragging = false; holdStartTime = null; }
+
+function mouseDragged() {
+  if (mouseX < 0 || mouseX > width || mouseY < 0 || mouseY > height) return;
+  if (dragging) { offsetX = mouseX - dragStartX; offsetY = mouseY - dragStartY; }
+  else if (!heldAnt) {
+    let pos = screenToGrid(mouseX, mouseY);
+    if (mouseButton === LEFT) paintCell(pos, LEFT);
+    if (mouseButton === RIGHT) paintCell(pos, RIGHT);
+  }
+}
+
+function paintCell(pos, button) {
+  if (!pos) return;
+  let key = pos.x + "," + pos.y;
+  if (button === LEFT) { grid.set(key, 1); initialGrid.set(key, 1); }
+  else if (button === RIGHT) { grid.set(key, 0); initialGrid.set(key, 0); }
+}
+
+function mouseWheel(event) {
+  let zoom = event.delta > 0 ? 0.9 : 1.1;
+  let mx = mouseX - width/2 - offsetX;
+  let my = mouseY - height/2 - offsetY;
+  offsetX -= mx * (zoom - 1);
+  offsetY -= my * (zoom - 1);
+  scaleFactor *= zoom;
+}
+
+function toggleRunning() {
+  running = !running;
+  startBtn.html(running ? "ストップ" : "スタート");
+}
+
+function resetSim() {
+  grid = new Map(initialGrid);
+  stepCount = 0;
+  offsetX = 0;
+  offsetY = 0;
+  scaleFactor = 1;
+  heldAnt = null;
+  holdStartTime = null;
+  ant1.x = initialPositions[0].x; ant1.y = initialPositions[0].y; ant1.dir = 0; ant1.state = 0;
+}
+
+function clearCells() { grid.clear(); initialGrid.clear(); }
+
+function screenToGrid(mx, my) {
+  let gx = (mx - width/2 - offsetX + cellSize/2) / scaleFactor;
+  let gy = (my - height/2 - offsetY + cellSize/2) / scaleFactor;
+  return {x: Math.floor(gx / cellSize), y: Math.floor(gy / cellSize)}; 
+}
+
+function isOverUI(mx, my) {
+  for (let el of uiElements) {
+    let b = el.elt.getBoundingClientRect();
+    if (mx >= b.left && mx <= b.right && my >= b.top && my <= b.bottom) return true;
+  }
+  return false;
+}
+
+function windowResized() { resizeCanvas(windowWidth - 10, windowHeight - 80); }
+
+function toggleInstructions() {
+  let panel = document.getElementById("instructions");
+  instructionsVisible = !instructionsVisible;
+  panel.style.display = instructionsVisible ? "block" : "none";
+  instructionBtn.html(instructionsVisible ? "操作方法非表示" : "操作方法表示");
+}
+
+function buildRuleEditor() {
+  const tbody = document.querySelector("#ruleTableUI tbody");
+  tbody.innerHTML = "";
+  const dirLabels = {1:"前", 2:"右", 4:"後", 8:"左"};
+  for (let s=0; s<ruleTable.length; s++) {
+    const tr1 = document.createElement("tr");
+    const tdState = document.createElement("td");
+    tdState.textContent = s;
+    tdState.rowSpan = 2;
+    tr1.appendChild(tdState);
+
+    const r0 = ruleTable[s][0];
+    const tdColorW = document.createElement("td"); tdColorW.textContent = "白";
+    const tdFlipW  = document.createElement("td"); tdFlipW.textContent  = r0.newColor!==0 ? "有" : "無";
+    const tdTurnW  = document.createElement("td"); tdTurnW.textContent  = dirLabels[r0.turn] || "?";
+    const tdNextW  = document.createElement("td"); tdNextW.textContent  = r0.nextState;
+    tdFlipW.onclick = (e)=>{ e.stopPropagation(); e.preventDefault(); r0.newColor = (r0.newColor===0)?1:0; tdFlipW.textContent = r0.newColor!==0 ? "有" : "無"; };
+    tdTurnW.onclick = (e)=>{ e.stopPropagation(); e.preventDefault(); const order=[1,2,4,8]; let i=order.indexOf(r0.turn); r0.turn=order[(i+1)%order.length]; tdTurnW.textContent=dirLabels[r0.turn]; };
+    tdNextW.onclick = (e)=>{ e.stopPropagation(); e.preventDefault(); r0.nextState=(r0.nextState+1)%ruleTable.length; tdNextW.textContent=r0.nextState; };
+    tr1.appendChild(tdColorW); tr1.appendChild(tdFlipW); tr1.appendChild(tdTurnW); tr1.appendChild(tdNextW);
+    tbody.appendChild(tr1);
+
+    const tr2 = document.createElement("tr");
+    const r1 = ruleTable[s][1];
+    const tdColorB = document.createElement("td"); tdColorB.textContent = "黒";
+    const tdFlipB  = document.createElement("td"); tdFlipB.textContent  = r1.newColor!==1 ? "有" : "無";
+    const tdTurnB  = document.createElement("td"); tdTurnB.textContent  = dirLabels[r1.turn] || "?";
+    const tdNextB  = document.createElement("td"); tdNextB.textContent  = r1.nextState;
+    tdFlipB.onclick = (e)=>{ e.stopPropagation(); e.preventDefault(); r1.newColor = (r1.newColor===1)?0:1; tdFlipB.textContent=r1.newColor!==1 ? "有" : "無"; };
+    tdTurnB.onclick = (e)=>{ e.stopPropagation(); e.preventDefault(); const order=[1,2,4,8]; let i=order.indexOf(r1.turn); r1.turn=order[(i+1)%order.length]; tdTurnB.textContent=dirLabels[r1.turn]; };
+    tdNextB.onclick = (e)=>{ e.stopPropagation(); e.preventDefault(); r1.nextState=(r1.nextState+1)%ruleTable.length; tdNextB.textContent=r1.nextState; };
+    tr2.appendChild(tdColorB); tr2.appendChild(tdFlipB); tr2.appendChild(tdTurnB); tr2.appendChild(tdNextB);
+    tbody.appendChild(tr2);
+  }
+}
+
+function positionRuleEditor() {
+  const re = document.getElementById("ruleEditor");
+  re.style.left = "20px";
+  re.style.top = "100px";
+}
+
+function shieldEditorFromCanvas() {
+  const re = document.getElementById("ruleEditor");
+  re.addEventListener('mousedown', (e)=>{ e.stopPropagation(); });
+}
+
+function saveScreenshot() {
+  drawRuleEditorToCanvas();
+  saveCanvas('ant_state', 'png');
+}
+
+function drawRuleEditorToCanvas() {
+  const re = document.getElementById('ruleEditor');
+  const table = document.getElementById('ruleTableUI');
+  if (!re || !table || !canvasElt) return;
+
+  const reRect = re.getBoundingClientRect();
+  const canvasRect = canvasElt.getBoundingClientRect();
+  const startX = reRect.left - canvasRect.left;
+  const startY = reRect.top - canvasRect.top;
+
+  push();
+  resetMatrix();
+
+  const fontPx = parseInt(window.getComputedStyle(table).fontSize || '14', 10);
+  const rowHeight = Math.max(20, fontPx + 8);
+  textSize(fontPx);
+  textAlign(CENTER, CENTER);
+  
+
+
+  const thead = table.tHead;
+  const headerCells = thead ? thead.rows[0].cells : null;
+  const totalCols = headerCells ? headerCells.length : 5;
+  const colWidths = [];
+  if (headerCells) {
+    for (let i = 0; i < totalCols; i++) {
+      colWidths[i] = headerCells[i].getBoundingClientRect().width || 60;
+    }
+  } else {
+    for (let i = 0; i < totalCols; i++) colWidths[i] = 60;
+  }
+  const colX = new Array(totalCols);
+  colX[0] = startX;
+  for (let i = 1; i < totalCols; i++) colX[i] = colX[i - 1] + colWidths[i - 1];
+
+  for (let c = 0; c < totalCols; c++) {
+    stroke(0); strokeWeight(0.4); fill(230);
+    rect(colX[c], startY, colWidths[c], rowHeight);
+    noStroke(); fill(0);
+    const txt = headerCells ? headerCells[c].innerText : '';
+    text(txt, colX[c] + colWidths[c] / 2, startY + rowHeight / 2);
+  }
+
+  const tbody = table.tBodies[0];
+  if (tbody) {
+    let yCursor = startY + rowHeight;
+    for (let r = 0; r < tbody.rows.length; r++) {
+      const row = tbody.rows[r];
+      const cells = row.cells;
+
+      const hasStateCell = (cells.length === totalCols);
+      const colOffset = hasStateCell ? 0 : 1;
+
+      for (let c = 0; c < cells.length; c++) {
+        const domCell = cells[c];
+        const rowspan = domCell.rowSpan || 1;
+        const colspan = domCell.colSpan || 1;
+
+        const colIndex = c + colOffset;
+
+        let cw = 0;
+        for (let k = 0; k < colspan; k++) cw += colWidths[colIndex + k];
+
+        const cellX = colX[colIndex];
+        const cellY = yCursor;
+        const cellH = rowHeight * rowspan;
+
+        stroke(0); strokeWeight(0.4); fill(255);
+        rect(cellX, cellY, cw, cellH);
+        noStroke(); fill(0);
+        text(domCell.innerText, cellX + cw / 2, cellY + cellH / 2); 
+      }
+
+      yCursor += rowHeight;
+    }
+  }
+
+  pop();
+}
+
+</script>
+</body>
+</html>

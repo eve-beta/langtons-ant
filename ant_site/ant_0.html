@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=1200, initial-scale=0.3">
+  <title>自由モード</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.0/p5.min.js"></script>
+  <style>
+    #instructions {
+      position: absolute;
+      top: 20px;
+      right: 0;
+      width: 30%;
+      height: 80%;
+      background: rgba(240,240,240,0.5);
+      border-left: 2px solid #666;
+      padding: 10px;
+      display: none;
+      overflow-y: auto;
+    }
+  </style>
+</head>
+<body>
+<div id="instructions">
+  <h3>操作方法</h3>
+  <li>左クリック：マスを黒く塗る / アリを長押しで移動モード、再びクリックで配置</li>
+  <li>右クリック：マスを白く塗る</li>
+  <li>ホイール：拡大 / 縮小</li>
+  <li>ホイールクリック＆ドラッグ：画面を移動</li>
+  <li><button class="ui-btn">リセット</button>：アリの動きをリセット</li>
+  <li><button class="ui-btn">全消去</button>：盤面をすべて白に戻す</li>
+  <li>スライダー：長押し時のアリの動くスピードを調整</li>
+</div>
+
+<script>
+let cellSize = 10;
+
+let initialPositions = [
+  {x:0, y:0},
+  {x:-10, y:0},
+  {x:10, y:0}
+];
+
+let ant1 = {x:initialPositions[0].x, y:initialPositions[0].y, dir:0, color:"red"};
+let ant2 = null;
+let ant3 = null;
+let ants = [ant1];
+
+let black = new Set();
+let initialBlack = new Set();
+let running = false;
+let stepCount = 0;
+
+let offsetX = 0, offsetY = 0, scaleFactor = 2;
+let dragging = false, dragStartX, dragStartY;
+let stepsPerFrame = 1;
+
+let uiElements = [];
+
+let heldAnt = null;
+let holdStartTime = null;
+const HOLD_MS = 300;
+
+let instructionsVisible = false;
+
+let activeKey = null;
+let keyPressedTime = 0;    
+let lastStepTime = 0;
+const initialDelay = 250;
+
+let repeatInterval = 150;
+let speedSlider;
+
+function setup() {
+  let canvas = createCanvas(windowWidth - 10, windowHeight - 80);
+  frameRate(30);
+
+  let resetBtn = createButton("リセット");
+  resetBtn.mousePressed(resetSim);
+  resetBtn.position(500, height + 20);
+  uiElements.push(resetBtn);
+
+  let clearBtn = createButton("全消去");
+  clearBtn.mousePressed(clearCells);
+  clearBtn.position(900, height + 20);
+  uiElements.push(clearBtn);
+
+  instructionBtn = createButton("操作方法表示");
+  instructionBtn.mousePressed(toggleInstructions);
+  instructionBtn.position(1180, height + 20);
+  uiElements.push(instructionBtn);
+
+  createSpan("スピード：").position(620, height + 20);
+
+  const SL_MIN = 10;
+  const SL_MAX = 150;
+  speedSlider = createSlider(SL_MIN, SL_MAX, SL_MIN + SL_MAX - repeatInterval, 1);
+  speedSlider.style("width", "150px");
+  speedSlider.position(700, height + 24);
+  speedSlider.input(() => {
+    repeatInterval = SL_MIN + SL_MAX - Number(speedSlider.value());
+  });
+
+  speedSlider.elt.addEventListener('keydown', function(e) {
+    if ([37,38,39,40].includes(e.keyCode)) {
+      e.preventDefault(); 
+    }
+  });
+
+  uiElements.push(speedSlider);
+
+  canvas.elt.oncontextmenu = () => false;
+}
+
+function draw() {
+  background(255);
+  translate(width/2 + offsetX - cellSize/2, height/2 + offsetY - cellSize/2);
+  scale(scaleFactor);
+
+  if (!heldAnt && holdStartTime && mouseIsPressed && mouseButton === LEFT) {
+    if (millis() - holdStartTime >= HOLD_MS) {
+      let pos = screenToGrid(mouseX, mouseY);
+      for (let a of ants) {
+        if (a.x === pos.x && a.y === pos.y) {
+          heldAnt = a;
+          break;
+        }
+      }
+      holdStartTime = null;
+    }
+  }
+
+  if (running && !heldAnt) {
+    for (let i=0; i<stepsPerFrame; i++) stepAllAntsOnce();
+  }
+
+  if (activeKey !== null) {
+    let now = millis();
+    if (now - keyPressedTime >= initialDelay) {
+      if (now - lastStepTime >= repeatInterval) {
+        stepAntOnce(ant1, activeKey); 
+        stepCount++;
+        lastStepTime = now;
+      }
+    }
+  }
+
+  drawCells();
+  for (let a of ants) drawAnt(a);
+
+  resetMatrix();
+  fill(0);
+  textSize(20);
+  text("歩数：" + stepCount, 20, 30);
+}
+
+function drawCells() {
+  fill(0);
+  noStroke();
+  for (let c of black) {
+    let [x,y] = c.split(",").map(Number);
+    rect(x*cellSize, y*cellSize, cellSize, cellSize);
+  }
+}
+
+function drawAnt(a) {
+  if (heldAnt === a && floor(frameCount / 15) % 2 !== 0) return;
+  fill(a.color);
+  let px, py;
+  if (heldAnt === a) {
+    let pos = screenToGrid(mouseX, mouseY);
+    px = pos.x * cellSize + cellSize/2;
+    py = pos.y * cellSize + cellSize/2;
+  } else {
+    px = a.x * cellSize + cellSize/2;
+    py = a.y * cellSize + cellSize/2;
+  }
+  let s = cellSize*0.8;
+  push();
+  translate(px, py);
+  rotate(HALF_PI * a.dir);
+  triangle(-s/2, s/2, s/2, s/2, 0, -s/2);
+  pop();
+}
+
+function stepAntOnce(a, forcedDir = null) {
+  let key = a.x + "," + a.y;
+  if (black.has(key)) { black.delete(key); a.dir = (a.dir + 3) % 4; }
+  else { black.add(key); a.dir = (a.dir + 1) % 4; }
+
+  if (forcedDir !== null) a.dir = forcedDir;
+
+  if (a.dir === 0) a.y -= 1;
+  else if (a.dir === 1) a.x += 1;
+  else if (a.dir === 2) a.y += 1;
+  else if (a.dir === 3) a.x -= 1;
+}
+
+function stepAllAntsOnce() {
+  for (let a of ants) stepAntOnce(a);
+  stepCount++;
+}
+
+function rotateAllAnts() {
+  for (let a of ants) a.dir = (a.dir + 1) % 4;
+}
+
+function toggleSecondAnt() {
+  if (!ant2) {
+    ant2 = {x:initialPositions[1].x, y:initialPositions[1].y, dir:0, color:"blue"};
+    ants.push(ant2);
+  } else {
+    if (heldAnt === ant2) heldAnt = null;
+    ants = ants.filter(a => a !== ant2);
+    ant2 = null;
+  }
+}
+
+function toggleThirdAnt() {
+  if (!ant3) {
+    ant3 = {x:initialPositions[2].x, y:initialPositions[2].y, dir:0, color:"green"};
+    ants.push(ant3);
+  } else {
+    if (heldAnt === ant3) heldAnt = null;
+    ants = ants.filter(a => a !== ant3);
+    ant3 = null;
+  }
+}
+
+function mousePressed() {
+  if (mouseX < 0 || mouseX > width || mouseY < 0 || mouseY > height) return;
+  if (isOverUI(winMouseX, winMouseY)) return;
+
+  if (mouseButton === CENTER) {
+    dragging = true;
+    dragStartX = mouseX - offsetX;
+    dragStartY = mouseY - offsetY;
+
+  } else if (mouseButton === LEFT) {
+    if (heldAnt) {
+      let pos = screenToGrid(mouseX, mouseY);
+      heldAnt.x = pos.x;
+      heldAnt.y = pos.y;
+      heldAnt = null;
+    } else {
+      let pos = screenToGrid(mouseX, mouseY);
+
+      let onAnt = ants.some(a => a.x === pos.x && a.y === pos.y);
+
+      if (onAnt) {
+        holdStartTime = millis();
+      } else {
+        paintCell(pos, LEFT);
+      }
+    }
+
+  } else if (mouseButton === RIGHT) {
+    paintCell(screenToGrid(mouseX, mouseY), RIGHT);
+  }
+}
+
+function mouseReleased() { dragging = false; holdStartTime = null; }
+
+function mouseDragged() {
+  if (isOverUI(winMouseX, winMouseY)) return;
+  if (dragging) { offsetX = mouseX - dragStartX; offsetY = mouseY - dragStartY; }
+  else if (!heldAnt) {
+    let pos = screenToGrid(mouseX, mouseY);
+    if (mouseButton === LEFT) paintCell(pos, LEFT);
+    if (mouseButton === RIGHT) paintCell(pos, RIGHT);
+  }
+}
+
+function paintCell(pos, button) {
+  if (!pos) return;
+
+  let px = pos.x * cellSize * scaleFactor + width/2 + offsetX;
+  let py = pos.y * cellSize * scaleFactor + height/2 + offsetY;
+  if (px < 0 || px >= width || py < 0 || py >= height) return;
+
+  let key = pos.x + "," + pos.y;
+  if (button === LEFT) { black.add(key); initialBlack.add(key); }
+  else if (button === RIGHT) { black.delete(key); initialBlack.delete(key); }
+}
+
+function keyPressed() {
+  let dir = null;
+  if (keyCode === UP_ARROW) dir = 0;
+  else if (keyCode === RIGHT_ARROW) dir = 1;
+  else if (keyCode === DOWN_ARROW) dir = 2;
+  else if (keyCode === LEFT_ARROW) dir = 3;
+  else return;
+
+  if (activeKey === dir) {
+    return false; 
+  }
+
+  activeKey = dir;
+  let now = millis();
+  keyPressedTime = now;
+  lastStepTime = now;
+  stepAntOnce(ant1, activeKey);
+  stepCount++;
+
+  return false;
+}
+
+function keyReleased() {
+  if (
+    (keyCode === UP_ARROW && activeKey === 0) ||
+    (keyCode === RIGHT_ARROW && activeKey === 1) ||
+    (keyCode === DOWN_ARROW && activeKey === 2) ||
+    (keyCode === LEFT_ARROW && activeKey === 3)
+  ) {
+    activeKey = null;
+    return false;
+  }
+}
+
+function mouseWheel(event) {
+  let zoom = event.delta > 0 ? 0.9 : 1.1;
+  let mx = mouseX - width/2 - offsetX;
+  let my = mouseY - height/2 - offsetY;
+  offsetX -= mx * (zoom - 1);
+  offsetY -= my * (zoom - 1);
+  scaleFactor *= zoom;
+}
+
+function toggleRunning() {
+  running = !running;
+}
+
+function resetSim() {
+  black = new Set(initialBlack);
+  stepCount = 0;
+  offsetX = 0;
+  offsetY = 0;
+  scaleFactor = 2;
+  heldAnt = null;
+  holdStartTime = null;
+
+  ant1.x = initialPositions[0].x; ant1.y = initialPositions[0].y; ant1.dir = 0;
+  if (ant2) { ant2.x = initialPositions[1].x; ant2.y = initialPositions[1].y; ant2.dir = 0; }
+  if (ant3) { ant3.x = initialPositions[2].x; ant3.y = initialPositions[2].y; ant3.dir = 0; }
+}
+
+function clearCells() { black.clear(); initialBlack.clear(); }
+
+function screenToGrid(mx, my) {
+  let gx = (mx - width/2 - offsetX + cellSize/2) / scaleFactor;
+  let gy = (my - height/2 - offsetY + cellSize/2) / scaleFactor;
+  return {x: Math.floor(gx / cellSize), y: Math.floor(gy / cellSize)};
+}
+
+function isOverUI(mx, my) {
+  for (let el of uiElements) {
+    let b = el.elt.getBoundingClientRect();
+    if (mx >= b.left && mx <= b.right && my >= b.top && my <= b.bottom) return true;
+  }
+  return false;
+}
+
+function windowResized() { resizeCanvas(windowWidth - 10, windowHeight - 80); }
+
+function toggleInstructions() {
+  let panel = document.getElementById("instructions");
+  instructionsVisible = !instructionsVisible;
+  panel.style.display = instructionsVisible ? "block" : "none";
+  instructionBtn.html(instructionsVisible ? "操作方法非表示" : "操作方法表示");
+}
+
+function toggleInstructions() {
+  let panel = document.getElementById("instructions");
+  instructionsVisible = !instructionsVisible;
+  panel.style.display = instructionsVisible ? "block" : "none";
+}
+</script>
+</body>
+</html>
