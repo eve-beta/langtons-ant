@@ -1,4 +1,0 @@
-User-agent: *
-Allow: /
-
-Sitemap: https://langtons-ant4e5d87.netlify.app/sitemap.xml
